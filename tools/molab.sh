@@ -27,6 +27,11 @@ fi
 py="$v/bin/python"
 "$py" -m pip --version >/dev/null || uv pip install --python "$py" pip
 "$py" -m pip install --disable-pip-version-check -q -r tools/requirements-molab.txt
+if [[ $3 == probe-7m-01 ]]; then
+    echo "Validation diagnostics only. Frozen Yova/SmallCap7M, no training."
+    exec "$py" tools/probe.py "$3"
+fi
+[[ $3 == base-7m-* ]] || exit 2
 "$py" -m pip install --disable-pip-version-check -q --no-deps --no-build-isolation "clip @ git+https://github.com/openai/CLIP.git@a9b1bf5920416aaeaec965c25dd9e8f98c864f16"
 "$py" -c 'import storage, train_base, captions, model, patches, clip, torch, transformers, jdk4py, jpype; print("CUDA",torch.version.cuda,"Transformers",transformers.__version__)'
 exec "$py" tools/train_base.py "$3"

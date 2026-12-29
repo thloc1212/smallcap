@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SmallCap 7M · Đọc từng ô ảnh</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;font:16px/1.5 system-ui;color:#17333a}main{max-width:1120px;margin:auto;padding:24px}h1{font-size:clamp(23px,3vw,36px);letter-spacing:-.035em;margin:.25em 0}header{color:#087167;font-weight:750;font-size:13px;letter-spacing:2px}
+section,article{padding:20px;background:white;border-radius:14px;border:1px solid #dce4e1}h2{margin:0 0 10px;font-size:17px}p{margin:.4em 0 .8em}.row,.pair{display:grid;grid-template-columns:1fr 1.2fr;gap:14px;margin-top:14px}.pair{grid-template-columns:1fr 1fr}small,.note{color:#49636b;font-size:14px}
+button,select{font:inherit;color:inherit;border:1px solid #c1d3d1;border-radius:8px;background:white;cursor:pointer;padding:5px 10px}button:hover,.on{background:#06665f;color:white}#map{display:grid;grid-template-columns:repeat(7,1fr);grid-template-rows:repeat(7,1fr);aspect-ratio:1;background-size:cover;margin-bottom:10px}#map button{padding:0;border-radius:0;border:1px solid #fff5}#map button.selected{outline:3px solid #00ffff;outline-offset:-3px}#map button:hover{outline:2px solid white;outline-offset:-2px}
+#tokens,nav{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0}#tokens button{font-size:15px}#prediction,#result{padding:10px;border-left:4px solid #098879;background:#e6f7f2}ol{margin:0;padding-left:22px}li{padding:3px 0}#cross{margin-top:14px}#cross p{margin:.4em 0}#other{max-width:100%;width:125px;float:right;margin:0 0 8px 12px;border-radius:6px}summary{cursor:pointer;color:#087167}#light{accent-color:#087167}#stats{font-variant-numeric:tabular-nums}#location{margin-bottom:4px}@media(max-width:760px){main{padding:12px}.row,.pair{grid-template-columns:1fr}section,article{padding:14px}}
+</style>
+<main>
+<header>SMALLCAP 7M  /  COCO KARPATHY VAL</header>
+<h1>Khi đổi một ô ảnh, câu mô tả đổi ra sao?</h1>
+<p id="stats"></p><nav><button id="prev" aria-label="Ảnh trước">←</button><select id="photo" aria-label="Chọn ảnh"></select><button id="next" aria-label="Ảnh sau">→</button></nav>
+<div class="row"><section>
+<div id="map"></div>
+<label><input type="checkbox" id="light" checked> Hiện attention theo token</label>
+<p class="note" id="scale"></p><p id="location"></p><p id="prediction"></p>
+<small id="hint">Click một ô để xem câu đã sinh khi thay ô đó bằng màu trung bình của CLIP. Mô hình mã hoá lại toàn bộ ảnh với cùng retrieval.</small>
+</section><section>
+<h2>Chọn token trong câu đầu</h2><div id="tokens"></div>
+<p class="note">Màu cam đậm hơn ứng với trọng số cao hơn trong token đang chọn. Trọng số được lấy trước khi sinh token, trung bình 12 tầng và 12 đầu attention. Màu đậm chưa chứng minh ô đó quyết định từ.</p>
+<h2>Ba câu ứng viên theo thứ tự beam</h2><ol id="beams"></ol>
+<div id="cross"><h2>Đổi bốn câu retrieval</h2><img id="other" alt="Ảnh cung cấp retrieval"><p id="change"></p><p id="result"></p><button id="jump">Xem ảnh còn lại</button></div>
+</section></div>
+<div class="pair"><article><h2>Câu tham chiếu của người viết</h2><ol id="gt"></ol></article>
+<article><h2>Bốn câu retrieval gốc</h2><ol id="retrieval"></ol><details id="exchange"><summary>Đọc bốn câu thay thế</summary><ol id="borrowed"></ol></details></article></div>
+<p class="note">Chỉ các ảnh đánh dấu 49 ô có đủ 49 lần sinh lại. Ảnh hiển thị là phần CLIP nhìn thấy sau khi cắt giữa. Trọng số CLS được giữ riêng. Các token có thể là một phần của từ. Số thứ tự hàng và cột bắt đầu từ 1.</p>
+</main>
+<script>
+const data=/*DATA*/, items=data.items, stat=data.summary, byId=id=>document.getElementById(id), ui=byId('photo');
+const pct=n=>(100*n).toFixed(2)+'%';
+function fill(id,strings){byId(id).replaceChildren(...strings.map(s=>{const li=document.createElement('li');li.textContent=s;return li}))}
+const natural=!stat.swap;
+if(natural)document.querySelector('h1').textContent='Vật thể nào bị bỏ sót trong ba câu ứng viên?';
+if(natural)byId('hint').textContent='Chọn một ô để đọc trọng số attention. Mỗi ảnh có ba câu ứng viên.';
+byId('stats').textContent=stat.images+' ảnh đã chạy'+(natural?' chọn ngẫu nhiên, giữ nguyên retrieval':stat.images<5000?' trong mẫu thăm dò có chọn lọc':' trên tập validation')+'  ·  '+items.length+' ảnh trong trình xem'+(natural?'':'  ·  '+stat.swap.pairs+' cặp đổi retrieval');
+items.forEach((x,i)=>ui.add(new Option('#'+x.id+(x.sweep?'  ·  49 ô':'')+(x.swap?'  ·  '+x.swap.target:''),i)));
+let row,token,cell;
+function selectCell(j){
+  cell=j;
+  const w=row.maps[token]||Array(50).fill(0);
+  Array.from(byId('map').children).forEach((el,i)=>el.classList.toggle('selected',i===j));
+  byId('location').textContent='Hàng '+(1+Math.floor(j/7))+'  ·  Cột '+(1+j%7)+'  ·  Attention '+pct(w[j+1]);
+  byId('prediction').textContent=row.sweep?row.sweep[j]:natural?'Mẫu ngẫu nhiên chỉ dùng ảnh và retrieval gốc.':'Ảnh này chỉ có bản đồ attention. Chọn ảnh có nhãn 49 ô để xem câu sau khi che.';
+}
+function draw(t,keep=false){
+  token=t;
+  Array.from(byId('tokens').children).forEach((el,i)=>el.classList.toggle('on',i===t));
+  const w=row.maps[t]||Array(50).fill(0),peak=Math.max(...w.slice(1));
+  byId('scale').textContent='Mức cao nhất trong 49 ô là '+pct(peak)+'  ·  CLS '+pct(w[0]);
+  byId('map').replaceChildren(...w.slice(1).map((v,j)=>{
+    const el=document.createElement('button');
+    el.style.backgroundColor='rgba(255,98,0,'+(byId('light').checked ? .82*v/(peak||1) : 0)+')';
+    el.title='Ô '+(j+1)+' · '+pct(v);
+    el.setAttribute('aria-label',el.title);
+    el.onclick=()=>selectCell(j);
+    return el;
+  }));
+  selectCell(keep?cell:w.slice(1).indexOf(peak));
+}
+function show(i){
+  ui.selectedIndex=(i+items.length)%items.length;
+  row=items[ui.selectedIndex];
+  byId('map').style.backgroundImage='url(data:image/jpeg;base64,'+row.photo+')';
+  ['gt','retrieval','beams'].forEach(id=>fill(id,row[id]));
+  byId('tokens').replaceChildren(...row.tokens.map((s,j)=>{
+    const el=document.createElement('button');
+    el.textContent=s.trim()||'␣';el.onclick=()=>draw(j);return el;
+  }));
+  byId('cross').hidden=byId('exchange').hidden=!row.swap;
+  if(row.swap){
+    const other=items.findIndex(x=>x.id===row.swap.other);
+    byId('change').textContent='Câu gốc trong cặp là “'+row.swap.original+'”. Giữ ảnh #'+row.id+', dùng retrieval của ảnh #'+row.swap.other+'.';
+    byId('result').textContent=row.swap.swapped;
+    byId('jump').hidden=byId('other').hidden=byId('exchange').hidden=other<0;
+    if(other>=0){
+      byId('other').src='data:image/jpeg;base64,'+items[other].photo;
+      byId('jump').onclick=()=>show(other);
+      fill('borrowed',items[other].retrieval);
+    }
+  }
+  draw(row.start);
+}
+ui.onchange=()=>show(ui.selectedIndex);
+byId('prev').onclick=()=>show(ui.selectedIndex-1);
+byId('next').onclick=()=>show(ui.selectedIndex+1);
+byId('light').onchange=()=>draw(token,true);
+show(0);
+</script></html>

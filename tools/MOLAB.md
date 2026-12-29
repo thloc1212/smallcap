@@ -1,5 +1,8 @@
 # SmallCap Base • COCO Karpathy
 
+For the [validation-only 7M diagnostics](PROBE.md), use `bash tools/molab.sh all coco probe-7m-01`.
+This separate worker loads the released weights and does no training.
+
 Run from the pinned source root with a CUDA PyTorch environment, a private
 Drive config in /marimo/KLTN_DRIVE_PRIVATE.env and about 40 GB free scratch
 for the first run. Use bash tools/molab.sh all coco base-7m-01 for launch,
