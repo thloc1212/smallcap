@@ -44,7 +44,7 @@ def tokenize(strings):
     return tokens
 
 
-def score(path, full):
+def score(path, full, per_image=None):
     rows = json.loads(path.read_bytes())
     refs = {item["image_name"]: item["captions"] for item in rows}
     preds = {item["image_name"]: [item["prediction"]] for item in rows}
@@ -53,7 +53,10 @@ def score(path, full):
     gt, hyp = tokenize(refs), tokenize(preds)
     scores = {f"BLEU-{i}": v for i, v in enumerate(Bleu(4).compute_score(gt, hyp)[0], 1)}
     scores["ROUGE-L"] = Rouge().compute_score(gt, hyp)[0]
-    scores["CIDEr"] = Cider().compute_score(gt, hyp)[0]
+    scores["CIDEr"], individual = Cider().compute_score(gt, hyp)
+    if per_image is not None:
+        from storage import write
+        write(per_image, {k: 100*float(v) for k,v in zip(gt, individual, strict=True)})
     if full:
         from pycocoevalcap.meteor.meteor import Meteor
         print(f"Test: computing METEOR 1.5 on {len(rows)} images", flush=True)
@@ -67,7 +70,8 @@ def score(path, full):
 
 
 if __name__ == "__main__":
-    results = score(Path(sys.argv[1]), "--full" in sys.argv)
+    per_image = Path(sys.argv[sys.argv.index("--cider-out")+1]) if "--cider-out" in sys.argv else None
+    results = score(Path(sys.argv[1]), "--full" in sys.argv, per_image)
     payload = json.dumps(results, indent=2, allow_nan=False)
     target = Path(sys.argv[2])
     tmp = target.with_suffix(target.suffix + ".tmp")

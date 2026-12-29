@@ -1,5 +1,7 @@
 # SmallCap Base • COCO Karpathy
 
+For [one-stage visual contrast training](CONTRAST.md), use `bash tools/molab.sh all coco contrast-7m-01`.
+
 For the [validation-only 7M diagnostics](PROBE.md), use `bash tools/molab.sh all coco probe-7m-01`.
 This separate worker loads the released weights and does no training.
 

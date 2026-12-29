@@ -81,10 +81,10 @@ if __name__=="__main__":
         parser.error("Invalid run id")
     log = Path(os.environ["SC_HOME"])/"logs/coco"/(args.run+".log")
     if args.action == "all":
-        if not args.run.startswith("base-7m-") and args.run != "probe-7m-01":
-            parser.error("Use a new base-7m- run ID for SmallCap Base")
+        if not args.run.startswith("base-7m-") and args.run not in {"probe-7m-01", "contrast-7m-01"}:
+            parser.error("Expected a base-7m- run, probe-7m-01 or contrast-7m-01")
         for old in log.parent.glob("*.lock"):
-            if old == log.with_suffix(".lock") or not old.stem.startswith(("base-7m-", "large-47m-", "probe-7m-")):
+            if old == log.with_suffix(".lock") or not old.stem.startswith(("base-7m-", "large-47m-", "probe-7m-", "contrast-7m-")):
                 continue
             with old.open("a") as lock:
                 if not acquire(lock):
