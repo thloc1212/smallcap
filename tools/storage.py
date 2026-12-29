@@ -37,19 +37,14 @@ def prepare():
     DATA.mkdir(parents=True, exist_ok=True)
     manifest = json.loads(Path("tools/inputs.json").read_bytes())
     print("Fetching and checking COCO inputs and models from Drive")
-    rc("copy", BANK, DATA, "--exclude", "/patches/**", "--checksum", "--stats", "20s", "--stats-one-line", "--stats-log-level", "NOTICE")
+    rc("copy", BANK, DATA, "--exclude", "/patches/**", "--exclude", "/gpt2-large/**", "--checksum", "--stats", "20s", "--stats-one-line", "--stats-log-level", "NOTICE")
     for name, expected in manifest.items():
         path = DATA / name
-        if not path.is_file() and name.endswith("model.safetensors"):
-            url = "https://huggingface.co/openai-community/gpt2-large/resolve/32b71b12589c2f8d625668d2335a01cac3249519/model.safetensors"
-            sp.run(["curl","-fL","--retry","4","-o",str(path),url], check=True)
-            if digest(path) == expected:
-                upload(DATA, BANK, "--include", "/"+name)
         if not path.is_file() or digest(path) != expected:
             raise RuntimeError("Missing or corrupt input: "+name)
     with zipfile.ZipFile(DATA/"evaluation.zip") as archive:
         archive.extractall(DATA)
-    print("Verified GPT-2 Large, CLIP, COCO annotations, retrieval and evaluation toolkit")
+    print("Verified GPT-2 Base, CLIP, COCO annotations, retrieval and evaluation toolkit")
 
 
 class Run:

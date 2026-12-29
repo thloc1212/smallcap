@@ -19,6 +19,19 @@ class Checks(unittest.TestCase):
                                  cwd=root.parent, env=env, text=True)
         self.assertIn(str(root/"tools/storage.py"), output)
 
+    def test_large_run_guard(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"logs/coco/large-47m-01.lock"
+            path.parent.mkdir(parents=True)
+            with path.open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                res = sp.run(["bash","tools/molab.sh","all","coco","base-7m-01"],
+                             cwd=Path(__file__).resolve().parents[1],
+                             env=dict(os.environ,SC_HOME=tmp),capture_output=True,text=True)
+                self.assertIn("still active",res.stderr)
+                self.assertFalse((path.parent/"base-7m-01.log").exists())
+
     def test_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

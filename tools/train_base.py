@@ -40,16 +40,16 @@ def train(run):
     device = "cuda"
     root = run.path
     tok,index,prompts,ids,tokens,refs = corpus()
-    model = Captioner.from_pretrained(DATA/"gpt2-large",local_files_only=True,
+    model = Captioner.from_pretrained(DATA/"gpt2",local_files_only=True,
                                       attn_implementation="sdpa").attach().to(device)
     params = model.trainable()
     count = sum(p.numel() for p in params.values())
-    if count!=47_266_560:
-        raise ValueError(f"Expected 47M cross attention, found {count}")
+    if count!=7_094_016:
+        raise ValueError(f"Expected 7M cross attention, found {count}")
     print(torch.cuda.get_device_name(), "trainable",count)
     config = dict(sha=SHA, epochs=EPOCHS, batch=BS, lr=LR, steps=math.ceil(len(ids)/BS),
                   seed=42, trainable=count, k=4, d=16, beams=3, vision="ViT-B/32",
-                  retrieval="RN50x64", decoder="gpt2-large", precision="AMP FP16",
+                  retrieval="RN50x64", decoder="gpt2", precision="AMP FP16",
                   optimizer="AdamW linear decay", input_sha256=digest(Path("tools/inputs.json")))
     if (root/"config.json").exists() and json.loads((root/"config.json").read_bytes())!=config:
         raise ValueError("Incompatible run config")
@@ -138,7 +138,7 @@ def train(run):
             future.result()
     restore(model,torch.load(root/state["best"][0],map_location="cpu",weights_only=True))
     scores = evaluate("test","test")
-    paper = {"BLEU-4":37.2,"METEOR":28.3,"CIDEr":121.8,"SPICE":21.5}
+    paper = {"BLEU-4":37.0,"METEOR":27.9,"CIDEr":119.7,"SPICE":21.3}
     summary = dict(sha=SHA,best_epoch=state["best_epoch"],best_cider=state["best_cider"],
                    test=scores,paper=paper,delta={k:round(scores[k]-v,4) for k,v in paper.items()})
     write(root/"comparison.json",summary)

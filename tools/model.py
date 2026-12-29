@@ -1,4 +1,4 @@
-"""SmallCap d=16. The released Base code assumes equal image and GPT widths."""
+"""SmallCap d=16. Base uses 12 heads and 768-dimensional image and GPT features."""
 import torch
 from torch import nn
 from torch.nn import functional as F

@@ -7,7 +7,7 @@ from storage import DATA
 
 
 def corpus(directory=DATA):
-    tok = GPT2TokenizerFast.from_pretrained(directory/"gpt2-large", local_files_only=True)
+    tok = GPT2TokenizerFast.from_pretrained(directory/"gpt2", local_files_only=True)
     tok.eos_token, tok.pad_token = ".", "!"
     template = Path("src/template.txt").read_text().strip()+" "
     retrieval = json.loads((directory/"retrieval.json").read_bytes())

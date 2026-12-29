@@ -80,6 +80,14 @@ if __name__=="__main__":
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}",args.run):
         parser.error("Invalid run id")
     log = Path(os.environ["SC_HOME"])/"logs/coco"/(args.run+".log")
+    if args.action == "all":
+        if not args.run.startswith("base-7m-"):
+            parser.error("Use a new base-7m- run ID for SmallCap Base")
+        old = log.parent / "large-47m-01.lock"
+        if old.exists():
+            with old.open("a") as lock:
+                if not acquire(lock):
+                    raise SystemExit("large-47m-01 is still active. Stop it before switching.")
     try:
         sys.exit(follow(["bash","tools/molab.sh","worker","coco",args.run],log,
                         tail_only=args.action=="tail"))
