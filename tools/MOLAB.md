@@ -1,6 +1,25 @@
 # SmallCap Base • COCO Karpathy
 
-For [one-stage visual contrast training](CONTRAST.md), use `bash tools/molab.sh all coco contrast-7m-01`.
+For joint training from fresh bridge and contrast weights, run
+`bash tools/molab.sh all coco joint-7m-01`. Use the same command to reattach
+or resume the last verified epoch. A viewer alone can be started with
+`bash tools/molab.sh tail coco joint-7m-01`.
+
+The joint worker keeps pretrained GPT-2 Base and the cached CLIP features
+fixed. It updates the 7,094,016 cross-attention parameters and 368,640
+contrast parameters together for 10 epochs with batch 128. The peak learning
+rates are 0.0001 and 0.0003 respectively. Each batch uses the current decoder
+to propose eight alternatives and a full-vocabulary loss. The target still
+trains the bridge if it falls outside those eight. The worker selects the
+best joint weights by validation CIDEr and evaluates them on COCO test.
+
+For this run, the validation swaps compare the joint bridge with its contrast
+head disabled and enabled. The test comparisons use stored metrics and
+per-image CIDEr from contrast-7m-01. The worker reads those results after
+testing. It never initializes from the earlier run or the released bridge.
+
+For [training only the contrast head on frozen SmallCap](CONTRAST.md), use
+`bash tools/molab.sh all coco contrast-7m-01`.
 
 For the [validation-only 7M diagnostics](PROBE.md), use `bash tools/molab.sh all coco probe-7m-01`.
 This separate worker loads the released weights and does no training.

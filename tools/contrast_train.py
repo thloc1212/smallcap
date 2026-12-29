@@ -32,8 +32,8 @@ LR = 3e-4
 SEED = 42
 
 
-def fetch():
-    """Use the published checkpoint, its tokenizer and existing verified patch archive."""
+def fetch(joint=False):
+    """Verify shared features and select GPT-2 or the released captioner for this run."""
     files = {}
     for manifest, folder, remote in [
         ("inputs.json", DATA, BANK),
@@ -41,10 +41,14 @@ def fetch():
     ]:
         hashes = json.loads((HERE / manifest).read_bytes())
         folder.mkdir(exist_ok=True, parents=True)
+        skip = {"ViT-B-32.pt", "gpt2/model.safetensors", "rgb.npy"}
+        if joint:
+            skip.remove("gpt2/model.safetensors")
+            skip.update({"pytorch_model.bin", "config.json"})
         subset = {
             k: v
             for k, v in hashes.items()
-            if k not in {"ViT-B-32.pt", "gpt2/model.safetensors", "rgb.npy"}
+            if k not in skip
         }
         filters = [s for k in subset for s in ("--include", "/" + k)]
         rc(

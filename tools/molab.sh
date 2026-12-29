@@ -35,6 +35,10 @@ if [[ $3 == contrast-7m-01 ]]; then
     echo "One-stage contrast training with frozen SmallCap 7M"
     exec "$py" tools/contrast_train.py "$3"
 fi
+if [[ $3 == joint-7m-01 ]]; then
+    echo "Joint training from fresh bridge + contrast weights"
+    exec "$py" tools/joint.py "$3"
+fi
 [[ $3 == base-7m-* ]] || exit 2
 "$py" -m pip install --disable-pip-version-check -q --no-deps --no-build-isolation "clip @ git+https://github.com/openai/CLIP.git@a9b1bf5920416aaeaec965c25dd9e8f98c864f16"
 "$py" -c 'import storage, train_base, captions, model, patches, clip, torch, transformers, jdk4py, jpype; print("CUDA",torch.version.cuda,"Transformers",transformers.__version__)'
