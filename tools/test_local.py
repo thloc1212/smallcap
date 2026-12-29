@@ -11,6 +11,14 @@ import storage as st
 
 
 class Checks(unittest.TestCase):
+    def test_safe_path(self):
+        env = dict(os.environ, PYTHONSAFEPATH="1")
+        env.pop("PYTHONPATH", None)
+        root = Path(__file__).resolve().parents[1]
+        output = sp.check_output(["bash", root/"tools/molab.sh", "check-imports"],
+                                 cwd=root.parent, env=env, text=True)
+        self.assertIn(str(root/"tools/storage.py"), output)
+
     def test_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

@@ -4,11 +4,17 @@ umask 077
 cd "$(dirname "$0")/.."
 export LC_ALL=C LANG=C PYTHONUTF8=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
 export SC_HOME="${SC_HOME:-/marimo/smallcap}"
+# Safe-path Python may omit the script directory. Include it for all subprocesses.
+export PYTHONPATH="$PWD/tools${PYTHONPATH:+:$PYTHONPATH}"
+if [[ $1 == check-imports ]]; then
+    exec python3 -P -c 'import storage, train_large; print("Local imports OK:", storage.__file__)'
+fi
 if [[ $1 == all || $1 == tail ]]; then
     exec python3 tools/launch.py "$@"
 fi
 [[ $1 == worker && $2 == coco ]] || exit 2
 export PATH="$SC_HOME/bin:$PATH"
+export PIP_CACHE_DIR="$SC_HOME/pip-cache"
 export RCLONE_CONFIG=/marimo/secrets/rclone.conf
 echo "SmallCap 47M on $(git rev-parse HEAD) run $3"
 trap 'echo "Worker failed at line $LINENO, check log above" >&2' ERR
@@ -22,5 +28,5 @@ py="$v/bin/python"
 "$py" -m pip --version >/dev/null || uv pip install --python "$py" pip
 "$py" -m pip install --disable-pip-version-check -q -r tools/requirements-molab.txt
 "$py" -m pip install --disable-pip-version-check -q --no-deps --no-build-isolation "clip @ git+https://github.com/openai/CLIP.git@a9b1bf5920416aaeaec965c25dd9e8f98c864f16"
-"$py" -c 'import clip, torch, transformers, jdk4py, jpype; print("CUDA",torch.version.cuda,"Transformers",transformers.__version__)'
+"$py" -c 'import storage, train_large, captions, model, patches, clip, torch, transformers, jdk4py, jpype; print("CUDA",torch.version.cuda,"Transformers",transformers.__version__)'
 exec "$py" tools/train_large.py "$3"
