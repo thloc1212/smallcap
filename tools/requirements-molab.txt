@@ -1,0 +1,13 @@
+setuptools>=70,<81
+wheel
+packaging
+ftfy
+regex
+tqdm
+pillow>=10
+numpy>=1.24,<2.3
+transformers==4.45.2
+huggingface-hub>=0.26,<1
+jdk4py==11.0.13.1
+JPype1==1.6.0
+ipdb==0.13.13

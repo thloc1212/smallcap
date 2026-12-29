@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+export LC_ALL=C LANG=C PYTHONUTF8=1 PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
+export SC_HOME="${SC_HOME:-/marimo/smallcap}"
+if [[ $1 == all || $1 == tail ]]; then
+    exec python3 tools/launch.py "$@"
+fi
+[[ $1 == worker && $2 == coco ]] || exit 2
+export PATH="$SC_HOME/bin:$PATH"
+export RCLONE_CONFIG=/marimo/secrets/rclone.conf
+echo "SmallCap 47M on $(git rev-parse HEAD) run $3"
+trap 'echo "Worker failed at line $LINENO, check log above" >&2' ERR
+python3 tools/bootstrap.py
+python3 -c 'import torch,torchvision; assert torch.cuda.is_available(), "Select GPU"; print(torch.__version__,torch.cuda.get_device_name())'
+v=.venv-molab
+if [[ ! -x $v/bin/python ]]; then
+    python3 -m venv --system-site-packages "$v" || uv venv --system-site-packages --seed --python "$(command -v python3)" "$v"
+fi
+py="$v/bin/python"
+"$py" -m pip --version >/dev/null || uv pip install --python "$py" pip
+"$py" -m pip install --disable-pip-version-check -q -r tools/requirements-molab.txt
+"$py" -m pip install --disable-pip-version-check -q --no-deps --no-build-isolation "clip @ git+https://github.com/openai/CLIP.git@a9b1bf5920416aaeaec965c25dd9e8f98c864f16"
+"$py" -c 'import clip, torch, transformers, jdk4py, jpype; print("CUDA",torch.version.cuda,"Transformers",transformers.__version__)'
+exec "$py" tools/train_large.py "$3"
