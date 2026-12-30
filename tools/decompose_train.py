@@ -1,4 +1,4 @@
-"""One-stage COCO training. Only the visual token decomposer is trainable."""
+"""Train the decomposer alone or jointly fine-tune the released SmallCap bridge."""
 
 import gc
 import json
@@ -20,21 +20,50 @@ from storage import DATA, SHA, Run, write
 from transformers import get_cosine_schedule_with_warmup
 
 NAME = "decompose-7m-01"
+FT_NAME = "decompose-ft-7m-01"
 SEED, EPOCHS, BS, LR = 42, 4, 192, 1e-4
+FT_EPOCHS, BRIDGE_LR = 6, 1e-5
 
 
-def optimizer(head, steps):
+class FineTune(torch.nn.Module):
+    """Only references to the trainable modules. The decoder owns these same bridges."""
+
+    def __init__(self, model, head):
+        super().__init__()
+        model.eval().requires_grad_(False)
+        self.decomposer = head
+        self.bridge = torch.nn.ModuleList(
+            block.crossattention for block in model.transformer.h
+        ).requires_grad_(True)
+
+
+def optimizer(parts, steps):
+    head = parts.decomposer if isinstance(parts, FineTune) else parts
+    groups = [{"name": "decomposer", "params": head.parameters(), "lr": LR}]
+    if isinstance(parts, FineTune):
+        groups.append(
+            {"name": "bridge", "params": parts.bridge.parameters(), "lr": BRIDGE_LR}
+        )
     opt = torch.optim.AdamW(
-        head.parameters(),
-        lr=LR,
+        groups,
         weight_decay=0.01,
         fused=next(head.parameters()).is_cuda,
     )
-    return opt, get_cosine_schedule_with_warmup(opt, int(0.05 * steps), steps)
+    # Start both groups above zero even on the first optimizer update.
+    warmup = int(0.05 * steps)
+
+    def ratio(step):
+        if step < warmup:
+            return (step + 1) / warmup
+        return 0.5 * (1 + math.cos(math.pi * (step - warmup) / max(1, steps - warmup)))
+
+    if isinstance(parts, FineTune):
+        return opt, torch.optim.lr_scheduler.LambdaLR(opt, ratio)
+    return opt, get_cosine_schedule_with_warmup(opt, warmup, steps)
 
 
-def save_state(root, epoch, previous, head, opt, schedule, evaluate, averages):
-    cpu = {k: v.detach().cpu().clone() for k, v in head.state_dict().items()}
+def save_state(root, epoch, previous, parts, opt, schedule, evaluate, averages):
+    cpu = {k: v.detach().cpu().clone() for k, v in parts.state_dict().items()}
     label = f"val-{epoch:02}-" + digest_weights(cpu)[:12]
     scores = evaluate(label, "val")
     if not math.isfinite(scores["CIDEr"]):
@@ -56,18 +85,18 @@ def save_state(root, epoch, previous, head, opt, schedule, evaluate, averages):
             "epoch": epoch,
             "cpu": torch.get_rng_state(),
             "cuda": torch.cuda.get_rng_state()
-            if next(head.parameters()).is_cuda
+            if next(parts.parameters()).is_cuda
             else None,
         },
     )
     return state
 
 
-def resume(root, state, head, opt, schedule):
+def resume(root, state, parts, opt, schedule):
     saved = torch.load(root / state["latest"][0], map_location="cpu", weights_only=True)
     if saved["epoch"] != state["epoch"]:
         raise ValueError("Wrong checkpoint epoch")
-    head.load_state_dict(saved["weights"])
+    parts.load_state_dict(saved["weights"])
     opt.load_state_dict(saved["optimizer"])
     schedule.load_state_dict(saved["schedule"])
     torch.set_rng_state(saved["cpu"])
@@ -75,42 +104,45 @@ def resume(root, state, head, opt, schedule):
         torch.cuda.set_rng_state(saved["cuda"])
 
 
-def fit(run, head, steps, n, forward, evaluate):
+def fit(run, parts, steps, n, forward, evaluate):
+    joint = isinstance(parts, FineTune)
+    epochs = FT_EPOCHS if joint else EPOCHS
+    head = parts.decomposer if joint else parts
     state = run.state
-    if state.get("epoch", 0) >= EPOCHS:
+    if state.get("epoch", 0) >= epochs:
         return state
-    opt, schedule = optimizer(head, steps * EPOCHS)
+    opt, schedule = optimizer(parts, steps * epochs)
     if state:
-        resume(run.path, state, head, opt, schedule)
+        resume(run.path, state, parts, opt, schedule)
     device = next(head.parameters()).device
-    head.train()
+    parts.train()
     sample = torch.randperm(n, generator=torch.Generator().manual_seed(SEED))[
         :BS
     ].tolist()
-    loss, metrics = forward(sample)
-    loss.backward()
-    grads = [p.grad for p in head.parameters()]
-    grad = torch.nn.utils.clip_grad_norm_(
-        head.parameters(), 1.0, error_if_nonfinite=True
-    )
-    if (
-        any(g is None for g in grads)
-        or grad.item() == 0
-        or not torch.isfinite(loss)
-        or head.feedback[-1].weight.grad.norm().item() == 0
-    ):
-        raise RuntimeError("Disconnected or non-finite decomposer")
+    # Bridge dropout consumes RNG. Smoke checks must not shift the resumed sequence.
+    with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+        loss, metrics = forward(sample)
+        loss.backward()
+    norms = {}
+    for group in opt.param_groups:
+        params = group["params"]
+        norm = torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+        if any(p.grad is None for p in params) or norm.item() == 0:
+            raise RuntimeError("Disconnected gradient for " + group["name"])
+        norms[group["name"]] = norm.item()
+    if not torch.isfinite(loss) or head.feedback[-1].weight.grad.norm().item() == 0:
+        raise RuntimeError("Missing caption gradient or non-finite loss")
     opt.zero_grad(set_to_none=True)
     print(
         "Smoke OK, caption CE / token BCE / partition cost",
         metrics.tolist(),
         "grad norm",
-        grad.item(),
+        norms,
     )
     future = None
     with ThreadPoolExecutor(1) as pool:
-        for epoch in range(state.get("epoch", 0) + 1, EPOCHS + 1):
-            head.train()
+        for epoch in range(state.get("epoch", 0) + 1, epochs + 1):
+            parts.train()
             order = torch.randperm(
                 n, generator=torch.Generator().manual_seed(SEED + epoch)
             ).tolist()
@@ -126,7 +158,7 @@ def fit(run, head, steps, n, forward, evaluate):
                 loss, detail = forward(order[i : i + BS])
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(
-                    head.parameters(), 1.0, error_if_nonfinite=True
+                    parts.parameters(), 1.0, error_if_nonfinite=True
                 )
                 opt.step()
                 schedule.step()
@@ -139,21 +171,24 @@ def fit(run, head, steps, n, forward, evaluate):
                         if device.type == "cuda"
                         else 0
                     )
+                    rates = " ".join(
+                        f"{g['name']}={g['lr']:.3g}" for g in opt.param_groups
+                    )
                     print(
-                        f"Decompose epoch {epoch}/{EPOCHS} step {step}/{steps} loss {total:.4f} "
+                        f"Decompose epoch {epoch}/{epochs} step {step}/{steps} loss {total:.4f} "
                         f"CE {ce:.4f} mention {aux:.4f} partition {part:.4f} "
-                        f"lr {schedule.get_last_lr()[0]:.3g} peak {peak:.1f} GiB "
+                        f"lr {rates} peak {peak:.1f} GiB "
                         f"elapsed {elapsed:.0f}s train ETA {elapsed * (steps - step) / step:.0f}s"
                     )
             if future:
                 future.result()
-            head.eval()
+            parts.eval()
             previous = state
             state = save_state(
                 run.path,
                 epoch,
                 previous,
-                head,
+                parts,
                 opt,
                 schedule,
                 evaluate,
@@ -172,7 +207,7 @@ def fit(run, head, steps, n, forward, evaluate):
     return state
 
 
-def train(run):
+def train(run, *, joint):
     root = run.path
     torch.manual_seed(SEED)
     torch.set_float32_matmul_precision("high")
@@ -185,16 +220,31 @@ def train(run):
     if model.training or any(p.requires_grad for p in model.parameters()):
         raise RuntimeError("Expected frozen SmallCap")
     head = Decomposer().cuda()
+    parts = FineTune(model, head) if joint else head
+    bridge_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    if bridge_count != (7_094_016 if joint else 0):
+        raise RuntimeError("Unexpected number of trainable bridge parameters")
+    if any(
+        p.requires_grad and ".crossattention." not in k
+        for k, p in model.named_parameters()
+    ):
+        raise RuntimeError("A GPT-2 weight was unfrozen")
     steps = math.ceil(len(ids) / BS)
     config = {
         "sha": SHA,
-        "initialization": "Yova/SmallCap7M frozen + zero residual",
-        "trainable": sum(p.numel() for p in head.parameters()),
+        "initialization": "Yova/SmallCap7M pretrained bridge + zero residual"
+        if joint
+        else "Yova/SmallCap7M frozen + zero residual",
+        "trainable": sum(p.numel() for p in parts.parameters()),
+        "stages": 1,
+        "bridge_trainable": bridge_count,
+        "decomposer_trainable": sum(p.numel() for p in head.parameters()),
         "slots": SLOTS,
         "width": WIDTH,
-        "epochs": EPOCHS,
+        "epochs": FT_EPOCHS if joint else EPOCHS,
         "batch": BS,
         "lr": LR,
+        "bridge_lr": BRIDGE_LR if joint else None,
         "seed": SEED,
         "steps": steps,
         "beams": 3,
@@ -216,7 +266,7 @@ def train(run):
     )
     run.metadata()
     print(
-        "Frozen SmallCap, trainable decomposition",
+        "Joint fine-tuning" if joint else "Frozen SmallCap, trainable decomposition",
         config["trainable"],
         "on",
         torch.cuda.get_device_name(),
@@ -224,6 +274,12 @@ def train(run):
         steps,
         "batch",
         BS,
+        "epochs",
+        config["epochs"],
+        "peak LR decomposer",
+        LR,
+        "bridge",
+        config["bridge_lr"],
     )
     raw = json.loads((DATA / "retrieval.json").read_bytes())
     table = supervision(
@@ -257,15 +313,15 @@ def train(run):
         )
         if not torch.equal(visual[sample].float(), memory):
             raise RuntimeError("Zero-initialized adapter changed visual memory")
-    state = fit(run, head, steps, len(ids), forward, evaluate)
-    head.load_state_dict(
+    state = fit(run, parts, steps, len(ids), forward, evaluate)
+    parts.load_state_dict(
         torch.load(root / state["best"][0], map_location="cpu", weights_only=True)
     )
-    head.eval()
+    parts.eval()
     print(
         "Selected validation epoch", state["best_epoch"], "CIDEr", state["best_cider"]
     )
-    test_label = "decompose-test"
+    test_label = "decompose-ft-test" if joint else "decompose-test"
     test = evaluate(test_label, "test")
     log_copy(run)
     run.metadata()
@@ -295,13 +351,14 @@ def train(run):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != [NAME]:
-        raise SystemExit("Use bash tools/molab.sh all coco " + NAME)
-    run = Run(NAME)
+    if len(sys.argv) != 2 or sys.argv[1] not in (NAME, FT_NAME):
+        raise SystemExit("Use bash tools/molab.sh all coco " + FT_NAME)
+    name = sys.argv[1]
+    run = Run(name)
     if run.completed:
         run.metadata()
         print(
             "Already completed", run.remote, (run.path / "comparison.json").read_text()
         )
     else:
-        train(run)
+        train(run, joint=name == FT_NAME)

@@ -101,7 +101,7 @@ def losses(model, head, table, rows, tok, prompts, ids, tokens, visual):
     emb = model.get_input_embeddings().weight
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=visual.is_cuda):
         memory, pred, a = head(features, table.keys[im], emb)
-        # Keep autograd through the frozen transformer so gradients reach visual memory.
+        # Keep autograd through GPT-2 so gradients reach the visual memory and any trainable bridges.
         h = model.transformer(
             x, encoder_hidden_states=memory, use_cache=False
         ).last_hidden_state

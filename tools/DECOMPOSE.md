@@ -1,9 +1,12 @@
 # SmallCap 7M with visual token decomposition
 
-Run `bash tools/molab.sh all coco decompose-7m-01` at the root of the pinned checkout.
+Run `bash tools/molab.sh all coco decompose-ft-7m-01` at the root of the pinned checkout.
 The launcher detaches the worker and follows the log. Ctrl+C closes the viewer.
 Repeat the same command to attach, resume from a verified epoch or read a completed run.
-Use `bash tools/molab.sh tail coco decompose-7m-01` for a strictly read-only viewer.
+Use `bash tools/molab.sh tail coco decompose-ft-7m-01` for a strictly read-only viewer.
+The older `decompose-7m-01` identifier still selects the four-epoch frozen-bridge control.
+The joint fine-tuning run starts directly from the published checkpoint and needs no
+output from that control.
 
 ## Question
 
@@ -13,10 +16,13 @@ disagrees with the image.
 
 ## Model
 
-The published Yova/SmallCap7M decoder and bridge stay frozen in evaluation mode.
+Start with Yova/SmallCap7M. Keep CLIP, GPT-2 and the cross-attention layer norms
+frozen. Fine-tune all 12 existing cross-attention bridges with the new decomposer.
+Only the bridge and decomposer switch to training mode during optimization.
 The worker verifies the existing 25 COCO patch shards and reuses the original
 top four RN50x64 captions. No prior experimental checkpoint is needed.
-The sole trainable model has 777,025 parameters. It runs once before the decoder.
+The decomposer runs once before the decoder. It adds 777,025 parameters to
+7,094,016 trainable bridge parameters for a total of 7,871,041.
 
 1. Project the 49 contextual CLIP ViT-B/32 patches to 192 dimensions. Preserve CLS separately.
 2. Let A be the per-patch softmax over eight groups. Use normalized patch weights
@@ -49,13 +55,16 @@ The objective is full-vocabulary caption cross-entropy plus 0.15 times the
 mention loss and 0.01 times the partition penalty. The penalty is one minus
 the normalized mutual information between a patch index and its slot assignment
 within each image. It discourages uniform or collapsed assignments.
-There is one stage, with AdamW, LR 0.0001, warmup 5%, cosine schedule, BF16,
-batch 192, four epochs and seed 42. Frozen transformer operations are retained
-in the backward graph for gradients to the visual residual.
+Train both groups from the first step in one stage with AdamW, warmup 5%,
+cosine decay, BF16, batch 192, six epochs and seed 42. Peak learning rates are
+0.00001 for the pretrained bridge and 0.0001 for the new decomposer. The smoke
+batch verifies a gradient for each group and preserves the dropout RNG state.
 
 Select by validation CIDEr, then score the best checkpoint once on COCO test
-with BLEU 1–4, METEOR, ROUGE-L, CIDEr and SPICE. Keep best adapter weights and
-latest resume state. The next epoch may train while the previous one uploads.
+with BLEU 1–4, METEOR, ROUGE-L, CIDEr and SPICE. Each best checkpoint contains
+both `bridge.*` and `decomposer.*` weights. The latest resume state also includes
+both optimizer groups, scheduler and RNG states. The next epoch may train while
+the previous one uploads.
 
 ## Reading the outputs
 

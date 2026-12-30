@@ -164,6 +164,100 @@ class Checks(unittest.TestCase):
         self.assertEqual(classify(*args, ["dog", "cat"])[0]["pattern"], "1100")
         self.assertEqual(classify(*args, ["cat", "dog"])[0]["pattern"], "1010")
 
+    def test_joint_finetune_groups(self):
+        m = Captioner(
+            GPT2Config(n_layer=2, n_embd=768, n_head=12, n_positions=64, vocab_size=32)
+        ).attach()
+        original = digest_weights(m.state_dict())
+        parts = train.FineTune(m, self.head)
+        self.assertEqual(digest_weights(m.state_dict()), original)
+        self.assertIs(parts.bridge[1], m.transformer.h[1].crossattention)
+        for k, p in m.named_parameters():
+            self.assertEqual(p.requires_grad, ".crossattention." in k)
+        opt, sch = train.optimizer(parts, 100)
+        groups = opt.param_groups
+        self.assertEqual([g["initial_lr"] for g in groups], [1e-4, 1e-5])
+        self.assertEqual([g["name"] for g in groups], ["decomposer", "bridge"])
+        self.assertGreater(sch.get_last_lr()[1], 0.0)
+        self.assertAlmostEqual(sch.get_last_lr()[0] / sch.get_last_lr()[1], 10.0)
+        self.assertEqual(
+            {id(p) for p in parts.parameters()},
+            {id(p) for g in groups for p in g["params"]},
+        )
+
+    def test_joint_resume_with_dropout_and_best(self):
+        m = Captioner(
+            GPT2Config(
+                n_layer=1,
+                n_embd=768,
+                n_head=12,
+                n_positions=64,
+                vocab_size=32,
+                resid_pdrop=0.2,
+                attn_pdrop=0.2,
+            )
+        ).attach()
+        parts = train.FineTune(m, self.head)
+
+        def hashes():
+            return [
+                digest_weights(branch.state_dict())
+                for branch in (parts.decomposer, parts.bridge)
+            ]
+
+        initial = hashes()
+        history = []
+        evaluated = []
+
+        def forward(rows):
+            self.assertFalse(m.training)
+            self.assertFalse(m.transformer.h[0].attn.training)
+            self.assertTrue(m.transformer.h[0].crossattention.training)
+            return losses(
+                m,
+                self.head,
+                self.table,
+                rows,
+                self.tok,
+                [[2, 3], [4], [2, 5, 7]],
+                [0, 1, 2],
+                [[3, 4], [7], [2, 8]],
+                self.visual,
+            )
+
+        def evaluate(tag, split):
+            self.assertEqual(split, "val")
+            self.assertFalse(parts.bridge[0].training)
+            evaluated.append(hashes())
+            return {"CIDEr": 99 if tag.startswith("val-01") else 98}
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(train, "FT_EPOCHS", 2),
+            patch.object(train, "BS", 2),
+        ):
+            run = SimpleNamespace(
+                path=Path(tmp),
+                state={},
+                backup=lambda state, prev: history.append(state),
+            )
+            state = train.fit(run, parts, 2, 3, forward, evaluate)
+            self.assertEqual(state["best_epoch"], 1)
+            for before, after in zip(initial, evaluated[0], strict=True):
+                self.assertNotEqual(before, after)
+            expected = hashes()
+            parts.load_state_dict(
+                torch.load(run.path / state["best"][0], weights_only=True)
+            )
+            self.assertEqual(hashes(), evaluated[0])
+            run.state = history[0]
+            self.head = Decomposer(width=32, slots=4)
+            parts = train.FineTune(m, self.head)
+            with torch.no_grad():
+                parts.bridge[0].q.weight.zero_()
+            train.fit(run, parts, 2, 3, forward, evaluate)
+            self.assertEqual(hashes(), expected)
+
     def test_resume_and_selection(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
