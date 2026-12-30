@@ -16,11 +16,14 @@ from decompose_data import supervision
 from decompose_eval import compare_prior, inspect_slots, partition_control, swaps
 from patches import load_visual
 from probe_model import weights
-from storage import DATA, SHA, Run, write
+from storage import DATA, REMOTE, SHA, Run, digest, rc, write
 from transformers import get_cosine_schedule_with_warmup
 
 NAME = "decompose-7m-01"
 FT_NAME = "decompose-ft-7m-01"
+EXT_NAME = "decompose-ft-7m-02"
+SOURCE_SHA = "252e3b59ea6a54f81e72dece2c7bc5c1e019ea75"
+EXTRA_EPOCHS, EXT_LR, EXT_BRIDGE_LR = 3, 1e-5, 1e-6
 SEED, EPOCHS, BS, LR = 42, 4, 192, 1e-4
 FT_EPOCHS, BRIDGE_LR = 6, 1e-5
 
@@ -37,12 +40,22 @@ class FineTune(torch.nn.Module):
         ).requires_grad_(True)
 
 
-def optimizer(parts, steps):
+def optimizer(parts, steps, *, extend=False):
     head = parts.decomposer if isinstance(parts, FineTune) else parts
-    groups = [{"name": "decomposer", "params": head.parameters(), "lr": LR}]
+    groups = [
+        {
+            "name": "decomposer",
+            "params": head.parameters(),
+            "lr": EXT_LR if extend else LR,
+        }
+    ]
     if isinstance(parts, FineTune):
         groups.append(
-            {"name": "bridge", "params": parts.bridge.parameters(), "lr": BRIDGE_LR}
+            {
+                "name": "bridge",
+                "params": parts.bridge.parameters(),
+                "lr": EXT_BRIDGE_LR if extend else BRIDGE_LR,
+            }
         )
     opt = torch.optim.AdamW(
         groups,
@@ -92,28 +105,114 @@ def save_state(root, epoch, previous, parts, opt, schedule, evaluate, averages):
     return state
 
 
-def resume(root, state, parts, opt, schedule):
-    saved = torch.load(root / state["latest"][0], map_location="cpu", weights_only=True)
+def restore(saved, state, parts, opt, schedule, *, restart=False):
     if saved["epoch"] != state["epoch"]:
         raise ValueError("Wrong checkpoint epoch")
     parts.load_state_dict(saved["weights"])
+    if [g["name"] for g in saved["optimizer"]["param_groups"]] != [
+        g["name"] for g in opt.param_groups
+    ]:
+        raise ValueError("Wrong AdamW parameter groups")
     opt.load_state_dict(saved["optimizer"])
-    schedule.load_state_dict(saved["schedule"])
+    if restart:
+        # Keep Adam moments and update counts, but not the expired cosine's zero LRs.
+        for group, base, first in zip(
+            opt.param_groups, schedule.base_lrs, schedule.get_last_lr(), strict=True
+        ):
+            group.update(initial_lr=base, lr=first)
+    else:
+        schedule.load_state_dict(saved["schedule"])
     torch.set_rng_state(saved["cpu"])
     if saved["cuda"] is not None:
         torch.cuda.set_rng_state(saved["cuda"])
 
 
-def fit(run, parts, steps, n, forward, evaluate):
+def source_metadata(root, config):
+    """Keep the parent read-only. Nested metadata never becomes a child epoch marker."""
+    folder = root / "source"
+    folder.mkdir(exist_ok=True)
+    files = ("config.json", "epoch-06.json", "COMPLETE.json")
+    if not all((folder / name).is_file() for name in files):
+        filters = [arg for name in files for arg in ("--include", "/" + name)]
+        rc("copy", REMOTE + "runs/coco/" + FT_NAME, folder, "--checksum", *filters)
+    parent, epoch, report = [json.loads((folder / name).read_bytes()) for name in files]
+    if (
+        parent != dict(config, sha=SOURCE_SHA)
+        or epoch["sha"] != SOURCE_SHA
+        or report["sha"] != SOURCE_SHA
+    ):
+        raise ValueError("Unexpected parent code, inputs or training settings")
+    if (
+        epoch["epoch"] != FT_EPOCHS
+        or epoch["best_epoch"] != FT_EPOCHS
+        or report["best_epoch"] != FT_EPOCHS
+        or epoch["latest"][0] != "resume-06.pt"
+        or epoch["best_cider"] != report["best_validation"]
+        or not math.isfinite(epoch["best_cider"])
+    ):
+        raise ValueError("Expected the validated epoch-6 joint checkpoint")
+    return epoch, report
+
+
+def start_extension(root, source, parts, opt, schedule, steps):
+    name, expected = source["latest"]
+    path = root.parent / FT_NAME / name
+    if not path.is_file() or digest(path) != expected:
+        path = root / "source" / name
+        if not path.is_file() or digest(path) != expected:
+            rc(
+                "copyto",
+                REMOTE + "runs/coco/" + FT_NAME + "/" + name,
+                path,
+                "--checksum",
+            )
+        if digest(path) != expected:
+            raise RuntimeError("Parent checkpoint checksum mismatch")
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    if (
+        saved["schedule"]["last_epoch"] != FT_EPOCHS * steps
+        or saved["schedule"]["_last_lr"] != [0.0, 0.0]
+        or not saved["optimizer"]["state"]
+        or source["best_label"] != "val-06-" + digest_weights(saved["weights"])[:12]
+    ):
+        raise ValueError("Wrong source weights, optimizer or schedule")
+    restore(saved, source, parts, opt, schedule, restart=True)
+    # A child-owned copy lets normal retention operate even when epoch 6 stays best.
+    state = {k: source[k] for k in ("epoch", "best_epoch", "best_label", "best_cider")}
+    state["best"] = snapshot(root / "best-06.pt", saved["weights"])
+    print(
+        "Verified source epoch",
+        state["epoch"],
+        "best validation",
+        state["best_cider"],
+        "AdamW moments restored, new cosine first LRs",
+        schedule.get_last_lr(),
+    )
+    return state
+
+
+def fit(run, parts, steps, n, forward, evaluate, *, source=None):
     joint = isinstance(parts, FineTune)
+    extend = source is not None
+    if extend and not joint:
+        raise ValueError("Extension requires both trainable groups")
     epochs = FT_EPOCHS if joint else EPOCHS
+    duration = EXTRA_EPOCHS if extend else epochs
+    if extend:
+        epochs += EXTRA_EPOCHS
     head = parts.decomposer if joint else parts
     state = run.state
     if state.get("epoch", 0) >= epochs:
         return state
-    opt, schedule = optimizer(parts, steps * epochs)
+    opt, schedule = optimizer(parts, steps * duration, extend=extend)
     if state:
-        resume(run.path, state, parts, opt, schedule)
+        saved = torch.load(
+            run.path / state["latest"][0], map_location="cpu", weights_only=True
+        )
+        restore(saved, state, parts, opt, schedule)
+        del saved
+    elif extend:
+        state = start_extension(run.path, source, parts, opt, schedule, steps)
     device = next(head.parameters()).device
     parts.train()
     sample = torch.randperm(n, generator=torch.Generator().manual_seed(SEED))[
@@ -201,13 +300,25 @@ def fit(run, parts, steps, n, forward, evaluate):
                 state["best_epoch"],
             )
             log_copy(run)
-            future = pool.submit(run.backup, state, previous)
+            # The initial parent checkpoint was never uploaded to the child run.
+            future = pool.submit(
+                run.backup, state, previous if "latest" in previous else {}
+            )
         if future:
             future.result()
     return state
 
 
-def train(run, *, joint):
+def finish(run, summary):
+    write(run.path / "comparison.json", summary)
+    log_copy(run)
+    run.metadata()
+    write(run.path / "COMPLETE.json", summary)
+    run.metadata()
+    print("Verified decompose results", run.remote)
+
+
+def train(run, *, joint, extend=False):
     root = run.path
     torch.manual_seed(SEED)
     torch.set_float32_matmul_precision("high")
@@ -257,6 +368,19 @@ def train(run, *, joint):
         "captions": len(ids),
         "inputs": inputs,
     }
+    source = None
+    if extend:
+        source, parent_report = source_metadata(root, config)
+        config.update(
+            initialization="Resume both groups and AdamW from " + FT_NAME,
+            source_sha=SOURCE_SHA,
+            source_checkpoint=source["latest"],
+            source_epoch=FT_EPOCHS,
+            epochs=FT_EPOCHS + EXTRA_EPOCHS,
+            lr=EXT_LR,
+            bridge_lr=EXT_BRIDGE_LR,
+            optimizer="Restored AdamW + new 5% warmup cosine for extra epochs",
+        )
     path = root / "config.json"
     if path.exists() and json.loads(path.read_bytes()) != config:
         raise ValueError("Resume using original code, inputs and config")
@@ -277,7 +401,7 @@ def train(run, *, joint):
         "epochs",
         config["epochs"],
         "peak LR decomposer",
-        LR,
+        config["lr"],
         "bridge",
         config["bridge_lr"],
     )
@@ -313,7 +437,24 @@ def train(run, *, joint):
         )
         if not torch.equal(visual[sample].float(), memory):
             raise RuntimeError("Zero-initialized adapter changed visual memory")
-    state = fit(run, parts, steps, len(ids), forward, evaluate)
+    state = fit(run, parts, steps, len(ids), forward, evaluate, source=source)
+    if extend and state["best_epoch"] == FT_EPOCHS:
+        print(
+            "Epoch 6 retained by validation CIDEr. Reusing its saved test and diagnostics."
+        )
+        finish(
+            run,
+            dict(
+                parent_report,
+                sha=SHA,
+                source_run=FT_NAME,
+                source_sha=SOURCE_SHA,
+                reused_test=True,
+                last_epoch=state["epoch"],
+                validation_gain=0.0,
+            ),
+        )
+        return
     parts.load_state_dict(
         torch.load(root / state["best"][0], map_location="cpu", weights_only=True)
     )
@@ -340,18 +481,25 @@ def train(run, *, joint):
         "validation_swaps": probe,
         "previous": previous,
     }
-    write(root / "comparison.json", summary)
+    if extend:
+        summary.update(
+            source_run=FT_NAME,
+            source_sha=SOURCE_SHA,
+            reused_test=False,
+            last_epoch=state["epoch"],
+            validation_gain=round(state["best_cider"] - source["best_cider"], 4),
+            delta_vs_epoch6={
+                k: round(v - parent_report["test"][k], 4) for k, v in test.items()
+            },
+        )
+        print("Test delta vs epoch 6", summary["delta_vs_epoch6"])
     print("Test scores", test, "delta vs saved runs", previous.get("delta"))
     print("Validation swaps", probe)
-    log_copy(run)
-    run.metadata()
-    write(root / "COMPLETE.json", summary)
-    run.metadata()
-    print("Verified decompose results", run.remote)
+    finish(run, summary)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in (NAME, FT_NAME):
+    if len(sys.argv) != 2 or sys.argv[1] not in (NAME, FT_NAME, EXT_NAME):
         raise SystemExit("Use bash tools/molab.sh all coco " + FT_NAME)
     name = sys.argv[1]
     run = Run(name)
@@ -361,4 +509,4 @@ if __name__ == "__main__":
             "Already completed", run.remote, (run.path / "comparison.json").read_text()
         )
     else:
-        train(run, joint=name == FT_NAME)
+        train(run, joint=name in (FT_NAME, EXT_NAME), extend=name == EXT_NAME)

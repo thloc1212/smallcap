@@ -258,6 +258,76 @@ class Checks(unittest.TestCase):
             train.fit(run, parts, 2, 3, forward, evaluate)
             self.assertEqual(hashes(), expected)
 
+    def test_extension_keeps_adam_and_best_then_resumes(self):
+        m = Captioner(
+            GPT2Config(n_layer=1, n_embd=768, n_head=12, n_positions=64, vocab_size=32)
+        ).attach()
+        parts = train.FineTune(m, self.head)
+
+        def forward(rows):
+            return losses(
+                m,
+                self.head,
+                self.table,
+                rows,
+                self.tok,
+                [[2, 3], [4], [2, 5, 7]],
+                [0, 1, 2],
+                [[3, 4], [7], [2, 8]],
+                self.visual,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(train, "BS", 3):
+            src = Path(tmp) / train.FT_NAME
+            dst = Path(tmp) / train.EXT_NAME
+            src.mkdir()
+            dst.mkdir()
+            opt, sch = train.optimizer(parts, 6)
+            for _ in range(6):
+                opt.zero_grad(set_to_none=True)
+                forward([0, 1, 2])[0].backward()
+                opt.step()
+                sch.step()
+            self.assertEqual(sch.get_last_lr(), [0.0, 0.0])
+            parent = train.save_state(
+                src, 6, {}, parts, opt, sch, lambda *_: {"CIDEr": 118}, {}
+            )
+            start = digest_weights(parts.state_dict())
+            history = []
+            run = SimpleNamespace(
+                path=dst, state={}, backup=lambda s, p: history.append((s, p))
+            )
+
+            def evaluate(tag, split):
+                self.assertEqual(split, "val")
+                return {"CIDEr": 119 if tag.startswith("val-08") else 117}
+
+            state = train.fit(run, parts, 1, 3, forward, evaluate, source=parent)
+            self.assertEqual([s["epoch"] for s, _ in history], [7, 8, 9])
+            self.assertEqual(history[0][1], {})
+            self.assertEqual(history[0][0]["best_epoch"], 6)
+            self.assertEqual(
+                digest_weights(torch.load(dst / "best-06.pt", weights_only=True)), start
+            )
+            saved = torch.load(dst / "resume-07.pt", weights_only=True)
+            self.assertEqual(saved["schedule"]["last_epoch"], 1)
+            self.assertEqual(saved["schedule"]["base_lrs"], [1e-5, 1e-6])
+            self.assertEqual(
+                next(iter(saved["optimizer"]["state"].values()))["step"].item(), 7
+            )
+            self.assertNotEqual(digest_weights(saved["weights"]), start)
+            self.assertEqual(state["best_epoch"], 8)
+            expected = digest_weights(parts.state_dict())
+            run.state = history[0][0]
+            with patch.object(
+                train, "start_extension", side_effect=AssertionError("parent reloaded")
+            ):
+                train.fit(run, parts, 1, 3, forward, evaluate, source=parent)
+            self.assertEqual(digest_weights(parts.state_dict()), expected)
+            self.assertEqual(
+                train.digest(src / parent["latest"][0]), parent["latest"][1]
+            )
+
     def test_resume_and_selection(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
