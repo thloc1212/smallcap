@@ -120,7 +120,8 @@ def generate(model, head, tok, visual, spans, prompts, pairs):
         neighbors_ = [pairs[n][1] for n in group]
         x, mask = pad([prompts[i] for i in neighbors_], visual.device)
         with torch.autocast("cuda", dtype=torch.float16, enabled=visual.is_cuda):
-            pred = caption(model, head, x, mask, visual[images], spans[neighbors_], tok)
+            context = spans[neighbors_] if spans is not None else None
+            pred = caption(model, head, x, mask, visual[images], context, tok)
         for n, text in zip(group, tok.batch_decode(pred.cpu()), strict=False):
             texts[n] = (
                 text.replace(tok.pad_token, "").removesuffix(tok.eos_token).strip()

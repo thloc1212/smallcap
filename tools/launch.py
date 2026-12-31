@@ -81,10 +81,10 @@ if __name__=="__main__":
         parser.error("Invalid run id")
     log = Path(os.environ["SC_HOME"])/"logs/coco"/(args.run+".log")
     if args.action == "all":
-        if not args.run.startswith("base-7m-") and args.run not in {"probe-7m-01", "contrast-7m-01", "joint-7m-01", "decompose-7m-01", "decompose-ft-7m-01", "decompose-ft-7m-02"}:
+        if not args.run.startswith("base-7m-") and args.run not in {"probe-7m-01", "contrast-7m-01", "joint-7m-01", "decompose-7m-01", "decompose-ft-7m-01", "decompose-ft-7m-02", "crossed-7m-01"}:
             parser.error("Unknown SmallCap run ID")
         for old in log.parent.glob("*.lock"):
-            if old == log.with_suffix(".lock") or not old.stem.startswith(("base-7m-", "large-47m-", "probe-7m-", "contrast-7m-", "joint-7m-", "decompose-")):
+            if old == log.with_suffix(".lock") or not old.stem.startswith(("base-7m-", "large-47m-", "probe-7m-", "contrast-7m-", "joint-7m-", "decompose-", "crossed-7m-")):
                 continue
             with old.open("a") as lock:
                 if not acquire(lock):

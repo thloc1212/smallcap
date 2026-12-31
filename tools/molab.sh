@@ -39,6 +39,10 @@ if [[ $3 == joint-7m-01 ]]; then
     echo "Joint training from fresh bridge + contrast weights"
     exec "$py" tools/joint.py "$3"
 fi
+if [[ $3 == crossed-7m-01 ]]; then
+    echo "One-stage SmallCap 7M bridge fine-tuning with crossed retrieval prompts"
+    exec "$py" tools/crossed_train.py "$3"
+fi
 if [[ $3 == decompose-7m-01 ]]; then
     echo "One stage, frozen SmallCap 7M + visual token decomposition"
     exec "$py" tools/decompose_train.py "$3"

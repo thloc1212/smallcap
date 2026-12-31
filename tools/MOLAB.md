@@ -1,5 +1,9 @@
 # SmallCap Base • COCO Karpathy
 
+For [one-stage fine-tuning with crossed retrieval prompts](CROSSED.md), use
+`bash tools/molab.sh all coco crossed-7m-01`. The released bridge learns
+from caption CE and paired word choices under swapped retrieval prompts.
+
 For joint training from fresh bridge and contrast weights, run
 `bash tools/molab.sh all coco joint-7m-01`. Use the same command to reattach
 or resume the last verified epoch. A viewer alone can be started with

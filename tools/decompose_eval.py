@@ -123,7 +123,7 @@ def swaps(root, index, generate, label):
         raise ValueError("Unexpected validation pairs")
     ids = [index[r["id"]] for r in rows]
     pairs = [(ids[u], ids[v]) for i, j, _, _ in cases for u, v in [(i, j), (j, i)]]
-    print("New adapter only, matched validation swaps", len(cases))
+    print("Selected model only, matched validation swaps", len(cases))
     changed = generate(pairs)
     records = classify(rows, aliases, cases, original, changed)
     export(root / "validation-swaps.csv", records)
@@ -221,6 +221,7 @@ def compare_prior(root, scores, test_label):
             now = {
                 (r["A"], r["B"], r["target"]): r["pattern"] for r in csv.DictReader(f)
             }
+        prompt_followers = []
         for method in ("baseline", "contrast"):
             old = {
                 (r["A"], r["B"], r["target"]): "".join(
@@ -230,8 +231,15 @@ def compare_prior(root, scores, test_label):
                 if r["method"] == method
             }
             if old.keys() == now.keys():
+                prompt_followers.append({k for k in now if old[k] == "1010"})
                 summary["patterns"][method] = {
                     "previous": dict(Counter(old.values())),
                     "transitions": dict(Counter(old[k] + " -> " + now[k] for k in now)),
                 }
+        if len(prompt_followers) == 2:
+            common = prompt_followers[0] & prompt_followers[1]
+            summary["both_follow_prompt"] = {
+                "pairs": len(common),
+                "new_patterns": dict(Counter(now[k] for k in sorted(common))),
+            }
     return summary
