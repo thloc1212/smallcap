@@ -39,7 +39,7 @@ class Checks(unittest.TestCase):
             path.parent.mkdir(parents=True)
             with path.open("a") as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX)
-                for name in ("probe-7m-01", "contrast-7m-01", "joint-7m-01", "decompose-7m-01", "decompose-ft-7m-01", "decompose-ft-7m-02", "crossed-7m-01"):
+                for name in ("probe-7m-01", "contrast-7m-01", "joint-7m-01", "decompose-7m-01", "decompose-ft-7m-01", "decompose-ft-7m-02", "crossed-7m-01", "ema-7m-01"):
                     res = sp.run(["bash","tools/molab.sh","all","coco",name],
                                  cwd=Path(__file__).resolve().parents[1],
                                  env=dict(os.environ,SC_HOME=tmp),capture_output=True,text=True)

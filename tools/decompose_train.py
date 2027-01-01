@@ -75,7 +75,7 @@ def optimizer(parts, steps, *, extend=False):
     return opt, get_cosine_schedule_with_warmup(opt, warmup, steps)
 
 
-def save_state(root, epoch, previous, parts, opt, schedule, evaluate, averages):
+def save_state(root, epoch, previous, parts, opt, schedule, evaluate, averages, *, ema=None):
     cpu = {k: v.detach().cpu().clone() for k, v in parts.state_dict().items()}
     label = f"val-{epoch:02}-" + digest_weights(cpu)[:12]
     scores = evaluate(label, "val")
@@ -93,6 +93,7 @@ def save_state(root, epoch, previous, parts, opt, schedule, evaluate, averages):
         root / f"resume-{epoch:02}.pt",
         {
             "weights": cpu,
+            **({"ema": ema.state_dict()} if ema is not None else {}),
             "optimizer": opt.state_dict(),
             "schedule": schedule.state_dict(),
             "epoch": epoch,

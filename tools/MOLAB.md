@@ -1,5 +1,9 @@
 # SmallCap Base • COCO Karpathy
 
+For [one-stage fine-tuning with an EMA teacher](EMA.md), use
+`bash tools/molab.sh all coco ema-7m-01`. Only the teacher receives
+four other references during training. Inference uses the student alone.
+
 For [one-stage fine-tuning with crossed retrieval prompts](CROSSED.md), use
 `bash tools/molab.sh all coco crossed-7m-01`. The released bridge learns
 from caption CE and paired word choices under swapped retrieval prompts.
