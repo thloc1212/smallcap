@@ -39,6 +39,10 @@ if [[ $3 == joint-7m-01 ]]; then
     echo "Joint training from fresh bridge + contrast weights"
     exec "$py" tools/joint.py "$3"
 fi
+if [[ $3 == leftjoin-7m-01 ]]; then
+    echo "Visual Left Join: one-stage joint SmallCap bridges, Contrast, visual proposal and transfer"
+    exec "$py" tools/join_train.py "$3"
+fi
 if [[ $3 == ema-7m-01 ]]; then
     echo "One-stage SmallCap 7M student with leave-one-out EMA teacher"
     exec "$py" tools/ema_train.py "$3"
